@@ -185,6 +185,9 @@ func (c *Client) setState(r *run, s ConnectionState) bool {
 // auto-reconnect is enabled (default), the client will keep reconnecting
 // in the background after this call returns, until Disconnect is called.
 //
+// If the attempt fails, Connect returns the error, unless WithConnectRetry
+// makes it try again.
+//
 // If Connect returns an error, no connection is left open and Connect may
 // be called again. It returns ErrClosed if Disconnect was called meanwhile,
 // and ErrAlreadyConnected if the client is connected, connecting or
@@ -208,6 +211,10 @@ func (c *Client) Connect(ctx context.Context) error {
 	defer context.AfterFunc(r.ctx, cancel)()
 
 	l, err := c.open(attemptCtx, r)
+	if err != nil && c.cfg.ConnectRetry && attemptCtx.Err() == nil && !isRefused(err) {
+		c.cfg.Logger.Errorf("connect failed: %v", err)
+		l, err = c.reopen(attemptCtx, r, true)
+	}
 	if r.ctx.Err() != nil {
 		return ErrClosed
 	}
@@ -356,7 +363,7 @@ func (c *Client) supervise(r *run, l *link) {
 		}
 
 		var err error
-		if l, err = c.reopen(r.ctx, r); err != nil {
+		if l, err = c.reopen(r.ctx, r, false); err != nil {
 			return
 		}
 		c.resubscribeAll(l)
@@ -364,8 +371,9 @@ func (c *Client) supervise(r *run, l *link) {
 }
 
 // reopen calls open after a backoff delay, and again with a longer one,
-// until it succeeds or ctx ends.
-func (c *Client) reopen(ctx context.Context, r *run) (*link, error) {
+// until it succeeds or ctx ends. With stopIfRefused it also returns when
+// the server refuses the connection for good.
+func (c *Client) reopen(ctx context.Context, r *run, stopIfRefused bool) (*link, error) {
 	backoff := c.cfg.MinReconnectDelay
 	for {
 		if !c.setState(r, Disconnected) || !c.setState(r, Reconnecting) {
@@ -385,7 +393,7 @@ func (c *Client) reopen(ctx context.Context, r *run) (*link, error) {
 		if err == nil {
 			return l, nil
 		}
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || (stopIfRefused && isRefused(err)) {
 			return nil, err
 		}
 		c.cfg.Logger.Errorf("reconnect failed: %v", err)

@@ -445,3 +445,144 @@ func TestStalledWriteReconnects(t *testing.T) {
 		t.Errorf("Trigger after the reconnect: %v", err)
 	}
 }
+
+func TestConnectAgainAfterFailure(t *testing.T) {
+	const refused = `{"event":"pusher:error","data":"{\"code\":4001,\"message\":\"no such app\"}"}`
+	s := newTestServer(t, func(n int, w http.ResponseWriter, r *http.Request) {
+		if n == 1 {
+			http.Error(w, "starting", http.StatusServiceUnavailable)
+			return
+		}
+		conn := upgrade(w, r)
+		if n == 2 {
+			write(conn, refused)
+		} else {
+			write(conn, establishedMsg)
+		}
+		serve(conn)
+	})
+	c := s.client(t)
+	if err := c.Connect(context.Background()); !errors.Is(err, websocket.ErrBadHandshake) {
+		t.Errorf("first Connect = %v, want ErrBadHandshake", err)
+	}
+	var pe *PusherError
+	if err := c.Connect(context.Background()); !errors.As(err, &pe) || pe.Code != 4001 {
+		t.Errorf("second Connect = %v, want error 4001", err)
+	}
+	if got := c.State(); got != Disconnected {
+		t.Errorf("state = %s, want disconnected", got)
+	}
+	eventually(t, "the refused connection is closed", func() bool { return s.open.Load() == 0 })
+	time.Sleep(100 * time.Millisecond)
+	if got := s.dials.Load(); got != 2 {
+		t.Errorf("%d dials, want no retries by default", got)
+	}
+	connect(t, c)
+	if err := c.Connect(context.Background()); !errors.Is(err, ErrAlreadyConnected) {
+		t.Errorf("Connect while connected = %v, want ErrAlreadyConnected", err)
+	}
+}
+
+func TestConnectRetry(t *testing.T) {
+	s := newTestServer(t, func(n int, w http.ResponseWriter, r *http.Request) {
+		switch n {
+		case 1:
+			http.Error(w, "starting", http.StatusServiceUnavailable)
+		case 2:
+			upgrade(w, r).Close()
+		default:
+			conn := upgrade(w, r)
+			write(conn, establishedMsg)
+			if n == 3 {
+				_, _ = readMessage(conn)
+				conn.Close()
+				return
+			}
+			serve(conn)
+		}
+	})
+	c := s.client(t, WithConnectRetry(true))
+	connect(t, c)
+	if got := s.dials.Load(); got != 3 {
+		t.Errorf("connected after %d dials, want 3", got)
+	}
+	_ = c.send(rawMessage{Event: eventPing}) // makes the server drop the connection
+	eventually(t, "the client has reconnected", func() bool { return s.dials.Load() == 4 && c.State() == Connected })
+}
+
+func TestConnectRetryStops(t *testing.T) {
+	unavailable := func(n int, w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "down", http.StatusServiceUnavailable)
+	}
+	check := func(t *testing.T, s *testServer, c *Client, want ConnectionState) {
+		t.Helper()
+		if got := c.State(); got != want {
+			t.Errorf("state = %s, want %s", got, want)
+		}
+		dials := s.dials.Load()
+		time.Sleep(100 * time.Millisecond)
+		if got := s.dials.Load(); got != dials {
+			t.Error("client dialed again after Connect returned")
+		}
+		eventually(t, "all goroutines have ended", func() bool { return clientGoroutines("") == 0 })
+	}
+
+	t.Run("context", func(t *testing.T) {
+		s := newTestServer(t, unavailable)
+		c := s.client(t, WithConnectRetry(true))
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		if err := c.Connect(ctx); err != context.DeadlineExceeded {
+			t.Errorf("Connect = %v, want context.DeadlineExceeded", err)
+		}
+		if got := s.dials.Load(); got < 2 {
+			t.Errorf("%d dials, want retries", got)
+		}
+		check(t, s, c, Disconnected)
+	})
+
+	t.Run("disconnect", func(t *testing.T) {
+		s := newTestServer(t, unavailable)
+		c := s.client(t, WithConnectRetry(true))
+		result := make(chan error, 1)
+		go func() { result <- c.Connect(context.Background()) }()
+		eventually(t, "Connect is retrying", func() bool { return s.dials.Load() >= 2 })
+		c.Disconnect()
+		if err := receive(t, "Connect to return", result); !errors.Is(err, ErrClosed) {
+			t.Errorf("Connect = %v, want ErrClosed", err)
+		}
+		check(t, s, c, Closed)
+	})
+
+	for name, refuse := range map[string]func(conn *websocket.Conn){
+		"refused by event": func(conn *websocket.Conn) {
+			write(conn, `{"event":"pusher:error","data":{"code":4001,"message":"no such app"}}`)
+			serve(conn)
+		},
+		"refused by close code": func(conn *websocket.Conn) {
+			_ = conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(4001, "no such app"))
+			serve(conn)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The first attempt fails in a way that is retried.
+			s := newTestServer(t, func(n int, w http.ResponseWriter, r *http.Request) {
+				if n == 1 {
+					unavailable(n, w, r)
+					return
+				}
+				refuse(upgrade(w, r))
+			})
+			c := s.client(t, WithConnectRetry(true))
+			result := make(chan error, 1)
+			go func() { result <- c.Connect(context.Background()) }()
+			if err := receive(t, "Connect to return", result); !isRefused(err) {
+				t.Errorf("Connect = %v, want error 4001", err)
+			}
+			if got := s.dials.Load(); got != 2 {
+				t.Errorf("%d dials, want 2", got)
+			}
+			check(t, s, c, Disconnected)
+		})
+	}
+}
