@@ -405,3 +405,43 @@ func TestReconnectAddsNoStateHandlers(t *testing.T) {
 		t.Errorf("%d state handlers registered by reconnects", got)
 	}
 }
+
+func TestStalledWriteReconnects(t *testing.T) {
+	done := make(chan struct{})
+	defer close(done)
+	s := newTestServer(t, func(n int, w http.ResponseWriter, r *http.Request) {
+		conn := upgrade(w, r)
+		write(conn, establishedMsg)
+		if n == 1 {
+			msg, _ := readMessage(conn)
+			confirm(conn, msg)
+			<-done // stop reading, but keep the connection open
+			conn.Close()
+			return
+		}
+		serve(conn)
+	})
+	c := s.client(t,
+		WithWriteTimeout(200*time.Millisecond),
+		WithAuthorizer(func(socketID, channelName string) ([]byte, error) { return []byte(`{"auth":"x"}`), nil }),
+	)
+	connect(t, c)
+	ch := subscribe(t, c, "private-chat")
+
+	result := make(chan error, 1)
+	go func() {
+		data := strings.Repeat("x", 1<<20)
+		for {
+			if err := ch.Trigger("client-event", data); err != nil {
+				result <- err
+				return
+			}
+		}
+	}()
+	receive(t, "the stalled Trigger to fail", result)
+	eventually(t, "the client has reconnected", func() bool { return s.dials.Load() == 2 && c.State() == Connected })
+	eventually(t, "the channel is resubscribed", ch.IsSubscribed)
+	if err := ch.Trigger("client-event", "x"); err != nil {
+		t.Errorf("Trigger after the reconnect: %v", err)
+	}
+}

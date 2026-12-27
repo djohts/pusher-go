@@ -87,6 +87,11 @@ type Config struct {
 	// Defaults to 15s.
 	DialTimeout time.Duration
 
+	// WriteTimeout bounds how long sending a single message may take. When
+	// it passes, the connection is considered dead and the client
+	// reconnects. Defaults to 10s; 0 means no limit.
+	WriteTimeout time.Duration
+
 	// Logger receives internal debug/info/error log lines. Defaults to a
 	// no-op logger. Use NewStdLogger() for logging to stderr.
 	Logger Logger
@@ -154,6 +159,9 @@ func WithReconnectBackoff(min, max time.Duration) Option {
 // WithDialTimeout overrides the default 15s dial timeout.
 func WithDialTimeout(d time.Duration) Option { return func(c *Config) { c.DialTimeout = d } }
 
+// WithWriteTimeout overrides the default 10s write timeout.
+func WithWriteTimeout(d time.Duration) Option { return func(c *Config) { c.WriteTimeout = d } }
+
 // WithLogger sets a custom Logger implementation.
 func WithLogger(l Logger) Option { return func(c *Config) { c.Logger = l } }
 
@@ -170,6 +178,7 @@ func defaultConfig(key string, opts ...Option) *Config {
 		MinReconnectDelay: 1 * time.Second,
 		MaxReconnectDelay: 30 * time.Second,
 		DialTimeout:       15 * time.Second,
+		WriteTimeout:      10 * time.Second,
 		HTTPClient:        http.DefaultClient,
 		Logger:            nopLogger{},
 	}

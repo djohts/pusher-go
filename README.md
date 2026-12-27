@@ -21,6 +21,8 @@ go get github.com/djohts/pusher-go
 - Automatic reconnection with exponential backoff, and automatic
   re-subscription to all channels after a reconnect
 - Protocol-level ping/pong keepalive honoring the server's `activity_timeout`
+- Write timeouts, so that a stalled network leads to a reconnect instead of
+  blocking the caller
 - Works against Pusher's hosted clusters (`WithCluster`) or any custom host
   (`WithHost`) — e.g. a local Reverb instance
 - Global event binding (`Client.BindGlobal`) in addition to per-channel `Bind`
@@ -150,6 +152,7 @@ client.OnStateChange(func(old, new pusher.ConnectionState) {
 | `WithActivityTimeout(d)` / `WithPongTimeout(d)` | Keepalive tuning |
 | `WithAutoReconnect(bool)` / `WithReconnectBackoff(min, max)` | Reconnection behavior |
 | `WithDialTimeout(d)` | Handshake timeout |
+| `WithWriteTimeout(d)` | Time limit for sending a message, after which the client reconnects (default 10s) |
 | `WithLogger(logger)` | Plug in your own logging (see `pusher.NewStdLogger`) |
 | `WithHTTPClient(hc)` | Custom HTTP client for `WithAuthURL` requests |
 

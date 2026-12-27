@@ -557,7 +557,8 @@ func (c *Client) send(v interface{}) error {
 }
 
 // sendOn serializes v to JSON and writes it to l as a single websocket text
-// frame.
+// frame. If the write fails, l can't be used anymore and is closed, which
+// makes the read pump exit.
 func (c *Client) sendOn(l *link, v interface{}) error {
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -565,7 +566,16 @@ func (c *Client) sendOn(l *link, v interface{}) error {
 	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	return l.conn.WriteMessage(websocket.TextMessage, b)
+	var deadline time.Time
+	if c.cfg.WriteTimeout > 0 {
+		deadline = time.Now().Add(c.cfg.WriteTimeout)
+	}
+	_ = l.conn.SetWriteDeadline(deadline)
+	if err := l.conn.WriteMessage(websocket.TextMessage, b); err != nil {
+		_ = l.conn.Close()
+		return fmt.Errorf("pusher: write failed: %w", err)
+	}
+	return nil
 }
 
 // readPump owns the read loop of l and starts the associated ping/pong
