@@ -586,3 +586,58 @@ func TestConnectRetryStops(t *testing.T) {
 		})
 	}
 }
+
+func TestPresenceUserID(t *testing.T) {
+	// The ids as JSON: those of the first and second connection, and that of
+	// another member.
+	for name, ids := range map[string][3]string{
+		"string": {`"user-1"`, `"user-2"`, `"user-3"`},
+		"number": {`41`, `12345678901234567890`, `43`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			plain := func(i int) string { return strings.Trim(ids[i], `"`) }
+			drop := make(chan struct{})
+			s := newTestServer(t, func(n int, w http.ResponseWriter, r *http.Request) {
+				conn := upgrade(w, r)
+				write(conn, establishedMsg)
+				_, _ = readMessage(conn)
+				write(conn, `{"event":"pusher_internal:subscription_succeeded","channel":"presence-room","data":{"presence":{"count":1,"ids":[`+
+					ids[n-1]+`],"hash":{"`+plain(n-1)+`":{"name":"Ada"}}}}}`)
+				write(conn, `{"event":"pusher_internal:member_added","channel":"presence-room","data":{"user_id":`+ids[2]+`}}`)
+				if n == 1 {
+					<-drop
+					conn.Close()
+					return
+				}
+				serve(conn)
+			})
+			var auths atomic.Int32
+			c := s.client(t, WithAuthorizer(func(socketID, channelName string) ([]byte, error) {
+				data := `{"user_id":` + ids[auths.Add(1)-1] + `,"user_info":{"name":"Ada"}}`
+				return json.Marshal(authResponsePayload{Auth: "x", ChannelData: data})
+			}))
+			hasMembers := func(ch *Channel, own string) bool {
+				members := ch.Members()
+				return len(members) == 2 && members[own] != nil && hasKey(members, plain(2))
+			}
+
+			connect(t, c)
+			ch := subscribe(t, c, "presence-room")
+			if got := ch.MyID(); got != plain(0) {
+				t.Errorf("MyID = %q, want %q", got, plain(0))
+			}
+			eventually(t, "the members are known", func() bool { return hasMembers(ch, plain(0)) })
+
+			close(drop)
+			eventually(t, "the members are known after the reconnect", func() bool { return hasMembers(ch, plain(1)) })
+			if got := ch.MyID(); got != plain(1) {
+				t.Errorf("MyID after the reconnect = %q, want %q", got, plain(1))
+			}
+		})
+	}
+}
+
+func hasKey(m map[string]json.RawMessage, key string) bool {
+	_, ok := m[key]
+	return ok
+}

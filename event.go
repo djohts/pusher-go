@@ -1,6 +1,9 @@
 package pusher
 
-import "encoding/json"
+import (
+	"bytes"
+	"encoding/json"
+)
 
 // Protocol-level event names.
 const (
@@ -96,15 +99,34 @@ type PresenceMember struct {
 	UserInfo json.RawMessage `json:"user_info,omitempty"`
 }
 
+// userID is a presence user id. The protocol uses strings, but some servers
+// send numbers, which are kept exactly as written.
+type userID string
+
+func (id *userID) UnmarshalJSON(b []byte) error {
+	if bytes.Equal(b, []byte("null")) {
+		return nil
+	}
+	if b[0] == '"' {
+		return json.Unmarshal(b, (*string)(id))
+	}
+	var n json.Number
+	if err := json.Unmarshal(b, &n); err != nil {
+		return err
+	}
+	*id = userID(n)
+	return nil
+}
+
 type presenceSubscriptionData struct {
 	Presence struct {
 		Count int                        `json:"count"`
-		IDs   []string                   `json:"ids"`
+		IDs   []userID                   `json:"ids"`
 		Hash  map[string]json.RawMessage `json:"hash"`
 	} `json:"presence"`
 }
 
 type presenceMemberData struct {
-	UserID   string          `json:"user_id"`
+	UserID   userID          `json:"user_id"`
 	UserInfo json.RawMessage `json:"user_info,omitempty"`
 }

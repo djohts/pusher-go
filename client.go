@@ -493,10 +493,20 @@ func (c *Client) doSubscribe(ctx context.Context, l *link, ch *Channel) error {
 		return ErrNotConnected
 	}
 
+	var myID string
+	if isPresenceChannel(ch.Name) {
+		var member presenceMemberData
+		if err := json.Unmarshal([]byte(authPayload.ChannelData), &member); err != nil {
+			c.cfg.Logger.Errorf("no user id in channel_data for %s: %v", ch.Name, err)
+		}
+		myID = string(member.UserID)
+	}
+
 	waiter := make(chan error, 1)
 	ch.mu.Lock()
 	ch.state = StateSubscribing
 	ch.subWait = waiter
+	ch.myID = myID
 	ch.mu.Unlock()
 
 	msg := subscribeMessage{
