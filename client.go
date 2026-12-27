@@ -324,19 +324,31 @@ func (c *Client) dropLink(l *link) {
 	c.mu.Lock()
 	if c.link == l {
 		c.link = nil
+		c.markUnsubscribed()
 	}
 	c.mu.Unlock()
 	l.cancel()
 	_ = l.conn.Close()
 }
 
+// markUnsubscribed records that no channel is subscribed anymore, so that
+// Subscribe sends a new request on the next connection. It must be called
+// with c.mu held.
+func (c *Client) markUnsubscribed() {
+	for _, ch := range c.channels {
+		ch.setState(StateUnsubscribed)
+	}
+}
+
 // Disconnect closes the connection and stops any connection attempt or
 // reconnect loop. Safe to call multiple times, and from event and state
-// handlers. Connect may be called again afterwards.
+// handlers. Connect may be called again afterwards, followed by Subscribe for
+// each channel that is still wanted.
 func (c *Client) Disconnect() {
 	c.mu.Lock()
 	r, l := c.run, c.link
 	c.run, c.link = nil, nil
+	c.markUnsubscribed()
 	notify := c.changeState(Closed)
 	c.mu.Unlock()
 

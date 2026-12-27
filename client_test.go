@@ -360,6 +360,52 @@ func TestReconnectAfterDisconnectAndConnect(t *testing.T) {
 	eventually(t, "the client has reconnected", func() bool { return s.dials.Load() == 3 && c.State() == Connected })
 }
 
+func TestSubscribeAfterManualConnect(t *testing.T) {
+	for name, autoReconnect := range map[string]bool{"disconnect": true, "connection lost": false} {
+		t.Run(name, func(t *testing.T) {
+			drop := make(chan struct{})
+			subscribed := make(chan int, 10)
+			s := newTestServer(t, func(n int, w http.ResponseWriter, r *http.Request) {
+				conn := upgrade(w, r)
+				defer conn.Close()
+				write(conn, establishedMsg)
+				msg, err := readMessage(conn)
+				if err != nil {
+					return
+				}
+				subscribed <- n
+				confirm(conn, msg)
+				if n == 1 {
+					<-drop
+					return
+				}
+				serve(conn)
+			})
+			c := s.client(t, WithAutoReconnect(autoReconnect))
+			connect(t, c)
+			ch := subscribe(t, c, "my-channel")
+			receive(t, "the first subscribe", subscribed)
+
+			if autoReconnect {
+				c.Disconnect()
+				close(drop)
+			} else {
+				close(drop)
+				eventually(t, "the client is disconnected", func() bool { return c.State() == Disconnected })
+			}
+			if got := ch.State(); got != StateUnsubscribed {
+				t.Errorf("channel state = %s without a connection, want unsubscribed", got)
+			}
+
+			connect(t, c)
+			subscribe(t, c, "my-channel")
+			if got := receive(t, "the second subscribe", subscribed); got != 2 {
+				t.Errorf("subscribed on connection %d, want 2", got)
+			}
+		})
+	}
+}
+
 func TestConnectionLostWhileSubscribing(t *testing.T) {
 	s := newTestServer(t, func(n int, w http.ResponseWriter, r *http.Request) {
 		conn := upgrade(w, r)
