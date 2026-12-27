@@ -2,6 +2,7 @@ package pusher
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -14,13 +15,14 @@ import (
 )
 
 // httpAuthorizer builds an Authorizer that POSTs to the configured AuthURL.
-func httpAuthorizer(c *Config) Authorizer {
+// Its requests are cancelled when ctx ends.
+func httpAuthorizer(ctx context.Context, c *Config) Authorizer {
 	return func(socketID, channelName string) ([]byte, error) {
 		form := url.Values{
 			"socket_id":    {socketID},
 			"channel_name": {channelName},
 		}
-		req, err := http.NewRequest(http.MethodPost, c.AuthURL, strings.NewReader(form.Encode()))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.AuthURL, strings.NewReader(form.Encode()))
 		if err != nil {
 			return nil, fmt.Errorf("pusher: building auth request: %w", err)
 		}

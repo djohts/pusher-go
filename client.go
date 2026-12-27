@@ -465,13 +465,9 @@ func (c *Client) Subscribe(ctx context.Context, name string) (*Channel, error) {
 // connection. It never moves on to a later connection, because the auth
 // signature is only valid for the socket id of l.
 func (c *Client) doSubscribe(ctx context.Context, l *link, ch *Channel) error {
-	if requiresAuth(ch.Name) && c.cfg.Authorizer == nil && c.cfg.AuthURL != "" {
-		c.cfg.Authorizer = httpAuthorizer(c.cfg)
-	}
-
 	var authPayload authResponsePayload
 	if requiresAuth(ch.Name) {
-		if c.cfg.Authorizer == nil {
+		if c.cfg.Authorizer == nil && c.cfg.AuthURL == "" {
 			return ErrMissingAuthorizer
 		}
 		if l == nil {
@@ -480,8 +476,14 @@ func (c *Client) doSubscribe(ctx context.Context, l *link, ch *Channel) error {
 		c.mu.RLock()
 		socketID := l.socketID
 		c.mu.RUnlock()
-		raw, err := c.cfg.Authorizer(socketID, ch.Name)
+		raw, err := c.authorize(ctx, l, socketID, ch.Name)
 		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if l.ctx.Err() != nil {
+				return ErrNotConnected
+			}
 			return fmt.Errorf("pusher: authorizing channel %q: %w", ch.Name, err)
 		}
 		if err := json.Unmarshal(raw, &authPayload); err != nil {
@@ -532,6 +534,18 @@ func (c *Client) doSubscribe(ctx context.Context, l *link, ch *Channel) error {
 	case <-l.ctx.Done():
 		return ErrNotConnected
 	}
+}
+
+// authorize gets the auth response for a channel. A request to AuthURL is
+// cancelled when ctx or l ends; an Authorizer has to return by itself.
+func (c *Client) authorize(ctx context.Context, l *link, socketID, channelName string) ([]byte, error) {
+	if c.cfg.Authorizer != nil {
+		return c.cfg.Authorizer(socketID, channelName)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(l.ctx, cancel)()
+	return httpAuthorizer(ctx, c.cfg)(socketID, channelName)
 }
 
 // pendingErr delivers err on a channel's subWait and closes it. Exists so

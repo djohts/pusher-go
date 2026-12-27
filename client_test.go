@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -640,4 +641,63 @@ func TestPresenceUserID(t *testing.T) {
 func hasKey(m map[string]json.RawMessage, key string) bool {
 	_, ok := m[key]
 	return ok
+}
+
+func TestAuthURL(t *testing.T) {
+	var hang atomic.Bool
+	hanging := make(chan struct{}, 100)
+	auth := newTestServer(t, func(n int, w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body) // lets the server notice a cancelled request
+		if hang.Load() {
+			hanging <- struct{}{}
+			<-r.Context().Done()
+			return
+		}
+		_, _ = w.Write([]byte(`{"auth":"x"}`))
+	})
+	drop := make(chan struct{})
+	s := newTestServer(t, func(n int, w http.ResponseWriter, r *http.Request) {
+		conn := upgrade(w, r)
+		write(conn, establishedMsg)
+		if n == 1 {
+			go func() {
+				<-drop
+				conn.Close()
+			}()
+		}
+		serve(conn)
+	})
+	c := s.client(t, WithAuthURL(auth.URL, nil), WithHTTPClient(auth.Client()))
+	connect(t, c)
+
+	// Concurrent subscribes, for the race detector.
+	var names []string
+	for i := 0; i < 20; i++ {
+		names = append(names, "private-"+strconv.Itoa(i))
+	}
+	results := make(chan error, len(names))
+	start := make(chan struct{})
+	for _, name := range names {
+		go func(name string) {
+			<-start
+			_, err := c.Subscribe(context.Background(), name)
+			results <- err
+		}(name)
+	}
+	close(start)
+	for range names {
+		if err := receive(t, "Subscribe to return", results); err != nil {
+			t.Errorf("Subscribe: %v", err)
+		}
+	}
+
+	// Disconnect cancels the auth requests of a resubscribe.
+	hang.Store(true)
+	close(drop)
+	for range names {
+		receive(t, "an auth request", hanging)
+	}
+	c.Disconnect()
+	eventually(t, "the auth requests are cancelled", func() bool { return auth.open.Load() == 0 })
+	eventually(t, "all goroutines have ended", func() bool { return clientGoroutines("") == 0 })
 }
