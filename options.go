@@ -78,14 +78,26 @@ type Config struct {
 	// to true.
 	EnableAutoReconnect *bool
 
+	// ConnectRetry makes Connect keep trying, with the same backoff as
+	// reconnects, until it succeeds, its context ends or Disconnect is
+	// called. Errors that a retry can't fix (Pusher codes 4000-4099) are
+	// still returned at once. Defaults to false: Connect returns the error
+	// of the first failed attempt.
+	ConnectRetry bool
+
 	// MinReconnectDelay / MaxReconnectDelay bound the exponential backoff
-	// used between reconnect attempts. Default 1s / 30s.
+	// used between connection attempts. Default 1s / 30s.
 	MinReconnectDelay time.Duration
 	MaxReconnectDelay time.Duration
 
 	// DialTimeout bounds how long the initial websocket handshake may take.
 	// Defaults to 15s.
 	DialTimeout time.Duration
+
+	// WriteTimeout bounds how long sending a single message may take. When
+	// it passes, the connection is considered dead and the client
+	// reconnects. Defaults to 10s; 0 means no limit.
+	WriteTimeout time.Duration
 
 	// Logger receives internal debug/info/error log lines. Defaults to a
 	// no-op logger. Use NewStdLogger() for logging to stderr.
@@ -143,6 +155,10 @@ func WithAutoReconnect(enabled bool) Option {
 	return func(c *Config) { c.EnableAutoReconnect = &enabled }
 }
 
+// WithConnectRetry sets whether Connect keeps trying when the first
+// attempt fails. Disabled by default.
+func WithConnectRetry(enabled bool) Option { return func(c *Config) { c.ConnectRetry = enabled } }
+
 // WithReconnectBackoff overrides the min/max exponential backoff delays.
 func WithReconnectBackoff(min, max time.Duration) Option {
 	return func(c *Config) {
@@ -153,6 +169,9 @@ func WithReconnectBackoff(min, max time.Duration) Option {
 
 // WithDialTimeout overrides the default 15s dial timeout.
 func WithDialTimeout(d time.Duration) Option { return func(c *Config) { c.DialTimeout = d } }
+
+// WithWriteTimeout overrides the default 10s write timeout.
+func WithWriteTimeout(d time.Duration) Option { return func(c *Config) { c.WriteTimeout = d } }
 
 // WithLogger sets a custom Logger implementation.
 func WithLogger(l Logger) Option { return func(c *Config) { c.Logger = l } }
@@ -170,6 +189,7 @@ func defaultConfig(key string, opts ...Option) *Config {
 		MinReconnectDelay: 1 * time.Second,
 		MaxReconnectDelay: 30 * time.Second,
 		DialTimeout:       15 * time.Second,
+		WriteTimeout:      10 * time.Second,
 		HTTPClient:        http.DefaultClient,
 		Logger:            nopLogger{},
 	}

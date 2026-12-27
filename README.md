@@ -20,7 +20,10 @@ go get github.com/djohts/pusher-go
     fully custom logic
 - Automatic reconnection with exponential backoff, and automatic
   re-subscription to all channels after a reconnect
+- Optional retrying of the first connection (`WithConnectRetry`)
 - Protocol-level ping/pong keepalive honoring the server's `activity_timeout`
+- Write timeouts, so that a stalled network leads to a reconnect instead of
+  blocking the caller
 - Works against Pusher's hosted clusters (`WithCluster`) or any custom host
   (`WithHost`) — e.g. a local Reverb instance
 - Global event binding (`Client.BindGlobal`) in addition to per-channel `Bind`
@@ -131,6 +134,12 @@ Enabled by default. On disconnect, the client backs off exponentially
 every channel that was previously subscribed once the new connection is
 established. Disable with `pusher.WithAutoReconnect(false)`.
 
+The first `Connect` is not retried by default: it returns the error, and you can
+call it again. With `pusher.WithConnectRetry(true)` it keeps trying with the same
+backoff until it succeeds, its context ends or `Disconnect` is called. Errors that
+a retry can't fix, such as an unknown app key (Pusher codes 4000-4099), are still
+returned at once.
+
 ```go
 client.OnStateChange(func(old, new pusher.ConnectionState) {
 	log.Printf("%s -> %s", old, new)
@@ -149,7 +158,9 @@ client.OnStateChange(func(old, new pusher.ConnectionState) {
 | `WithAppSecret(secret, userDataFn)` | Local HMAC signing, no HTTP round trip |
 | `WithActivityTimeout(d)` / `WithPongTimeout(d)` | Keepalive tuning |
 | `WithAutoReconnect(bool)` / `WithReconnectBackoff(min, max)` | Reconnection behavior |
+| `WithConnectRetry(bool)` | Make `Connect` keep trying if the first attempt fails (default off) |
 | `WithDialTimeout(d)` | Handshake timeout |
+| `WithWriteTimeout(d)` | Time limit for sending a message, after which the client reconnects (default 10s) |
 | `WithLogger(logger)` | Plug in your own logging (see `pusher.NewStdLogger`) |
 | `WithHTTPClient(hc)` | Custom HTTP client for `WithAuthURL` requests |
 

@@ -128,7 +128,8 @@ func (ch *Channel) Members() map[string]json.RawMessage {
 }
 
 // MyID returns the current connection's own user id within this presence
-// channel, if known.
+// channel, as given in the channel_data of the auth response. It is "" for
+// non-presence channels and before the channel was authorized.
 func (ch *Channel) MyID() string {
 	ch.mu.RLock()
 	defer ch.mu.RUnlock()
@@ -212,11 +213,11 @@ func (ch *Channel) handleMemberAdded(data []byte) {
 		return
 	}
 	ch.mu.Lock()
-	ch.members[m.UserID] = m.UserInfo
+	ch.members[string(m.UserID)] = m.UserInfo
 	cb := ch.onMemberAdd
 	ch.mu.Unlock()
 	if cb != nil {
-		cb(PresenceMember{UserID: m.UserID, UserInfo: m.UserInfo})
+		cb(PresenceMember{UserID: string(m.UserID), UserInfo: m.UserInfo})
 	}
 }
 
@@ -226,11 +227,11 @@ func (ch *Channel) handleMemberRemoved(data []byte) {
 		return
 	}
 	ch.mu.Lock()
-	info := ch.members[m.UserID]
-	delete(ch.members, m.UserID)
+	info := ch.members[string(m.UserID)]
+	delete(ch.members, string(m.UserID))
 	cb := ch.onMemberRem
 	ch.mu.Unlock()
 	if cb != nil {
-		cb(PresenceMember{UserID: m.UserID, UserInfo: info})
+		cb(PresenceMember{UserID: string(m.UserID), UserInfo: info})
 	}
 }

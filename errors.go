@@ -3,6 +3,8 @@ package pusher
 import (
 	"errors"
 	"fmt"
+
+	"github.com/gorilla/websocket"
 )
 
 // Sentinel errors.
@@ -33,6 +35,18 @@ func (e *PusherError) Error() string {
 // server refused the connection outright (4000-4099 per the Pusher protocol).
 func (e *PusherError) IsRefusedConnection() bool {
 	return e.Code >= 4000 && e.Code <= 4099
+}
+
+// isRefused reports whether err means that the server refused the
+// connection outright, either with a pusher:error event or only with the
+// close code of the websocket.
+func isRefused(err error) bool {
+	var pe *PusherError
+	if errors.As(err, &pe) {
+		return pe.IsRefusedConnection()
+	}
+	var ce *websocket.CloseError
+	return errors.As(err, &ce) && ce.Code >= 4000 && ce.Code <= 4099
 }
 
 // IsRetryable reports whether reconnecting could reasonably resolve the
